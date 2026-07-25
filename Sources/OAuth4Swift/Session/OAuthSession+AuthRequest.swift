@@ -19,15 +19,54 @@ extension OAuth.SessionCapabilities {
 			return result
 		}
 
-		// FIXME: This isn't really to spec: 401 doesn't mean "refresh", it just means unauthorized.
-		guard result.response.status.code == 401 else {
-			throw OAuth.Errors.httpResponse(response: result)
+		guard isInvalidTokenResponse(result) else {
+			return try checkedAuthResponse(result)
 		}
 
 		//try to refresh the token
 		let _ = try await refresh()?.value
 
-		return try await retryNonceRequest(request: request)
+		return try checkedAuthResponse(
+			try await retryNonceRequest(request: request)
+		)
+	}
+
+	private func isInvalidTokenResponse(
+		_ response: HTTPDataResponse
+	) -> Bool {
+		guard
+			response.response.status == .unauthorized,
+			let wwwAuthenticate = response.response.headerFields[
+				.wwwAuthenticate
+			]
+		else {
+			return false
+		}
+
+		return
+			(wwwAuthenticate.starts(with: "Bearer ")
+			|| wwwAuthenticate.starts(with: "DPoP "))
+			&& wwwAuthenticate.contains("error=\"invalid_token\"")
+	}
+
+	private func checkedAuthResponse(
+		_ response: HTTPDataResponse
+	) throws -> HTTPDataResponse {
+		guard response.response.status.kind != .successful else {
+			return response
+		}
+
+		if let errorResponse = try? JSONDecoder().decode(
+			OAuth.ErrorResponse.self,
+			from: response.data
+		) {
+			throw OAuth.Errors.oauthError(
+				errorResponse,
+				response.response.status
+			)
+		}
+
+		throw OAuth.Errors.httpResponse(response: response)
 	}
 
 	func retryNonceRequest(
@@ -123,30 +162,57 @@ extension OAuth.SessionCapabilities {
 			refreshToken: refreshToken
 		)
 
-		//if we get an HTTP response but it isn't successful we nil the session
+		//Only invalid_grant confirms that the refresh token is no longer usable.
 		let tokenResponse: TokenEndpointResponse
 		do {
 			tokenResponse = try OAuth.processRefreshTokenResponse(
 				response: httpResponse)
-
-			//check the token response is valid, e.g., asserting the authorization
-			//server can really issue the token for that `sub` parameter in the
-			//tokenResponse; also passes the current session state to allow verifying
-			//that the token sub hasn't changed during refresh:
-
-			guard
-				try await tokenRefreshOptions
-					.validate(
-						tokenResponse: tokenResponse,
-						authServerMetadata: authServerMetadata,
-						previousState: stateSnapshot
-					)
-			else {
-				throw OAuth.Errors.tokenInvalid
-			}
 		} catch {
+			if error is DecodingError {
+				Logger(label: "OAuth.SessionCapabilities")
+					.error(
+						"unable to decode refresh response, preserving session \(error)"
+					)
+				throw error
+			}
+
+			if case OAuth.Errors.oauthError(let errorBody, let status) = error,
+				!(errorBody.error == "invalid_grant" && status.code == 400)
+			{
+				Logger(label: "OAuth.SessionCapabilities")
+					.error(
+						"refresh error, preserving session \(error)"
+					)
+				throw error
+			}
+
 			Logger(label: "OAuth.SessionCapabilities")
 				.error("error refreshing, terminating session \(error)")
+			return nil
+		}
+
+		//check the token response is valid, e.g., asserting the authorization
+		//server can really issue the token for that `sub` parameter in the
+		//tokenResponse; also passes the current session state to allow verifying
+		//that the token sub hasn't changed during refresh:
+		let tokenIsValid: Bool
+		do {
+			tokenIsValid = try await tokenRefreshOptions.validate(
+				tokenResponse: tokenResponse,
+				authServerMetadata: authServerMetadata,
+				previousState: stateSnapshot
+			)
+		} catch {
+			Logger(label: "OAuth.SessionCapabilities")
+				.error(
+					"error validating refreshed token, preserving session \(error)"
+				)
+			throw error
+		}
+
+		guard tokenIsValid else {
+			Logger(label: "OAuth.SessionCapabilities")
+				.error("refreshed token failed validation, terminating session")
 			return nil
 		}
 
@@ -159,8 +225,9 @@ extension OAuth.SessionCapabilities {
 				value: tokenResponse.refreshToken,
 				timeout: .init(tokenResponse.refreshTokenTimeout)
 			),
-			scopes: OAuth.parseTokenScope(
-				tokenResponse.scope, parent: stateSnapshot.grantScopes),
+			scopes: tokenResponse.scope.map {
+				OAuth.parseTokenScope($0, parent: stateSnapshot.grantScopes)
+			} ?? stateSnapshot.authorizedScopes,
 			grantExpiresIn: .init(tokenResponse.authorizationExpiresIn)
 		)
 

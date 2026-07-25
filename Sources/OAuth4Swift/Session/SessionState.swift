@@ -114,6 +114,11 @@ extension OAuth {
 			//what is currently authorized on the last refresh
 			var scopes: [String]
 
+			/// The scopes currently authorized for the access token.
+			public var authorizedScopes: [String] {
+				scopes
+			}
+
 			init(
 				accessToken: AccessToken,
 				refreshToken: RefreshToken? = nil,
@@ -222,6 +227,7 @@ extension OAuth.SessionState {
 		public let issuingServer: String
 		//stores the authorization grant scope:
 		public let grantScopes: [String]?
+		let authorizedScopes: [String]
 
 		public init(
 			issuingServer: String,
@@ -229,13 +235,25 @@ extension OAuth.SessionState {
 		) {
 			self.issuingServer = issuingServer
 			self.grantScopes = grantScopes
+			self.authorizedScopes = grantScopes ?? []
+		}
+
+		init(
+			issuingServer: String,
+			grantScopes: [String]?,
+			authorizedScopes: [String]
+		) {
+			self.issuingServer = issuingServer
+			self.grantScopes = grantScopes
+			self.authorizedScopes = authorizedScopes
 		}
 	}
 
 	public var snapshot: Snapshot {
 		.init(
 			issuingServer: issuingServer,
-			grantScopes: grantScopes
+			grantScopes: grantScopes,
+			authorizedScopes: tokenState.authorizedScopes
 		)
 	}
 }

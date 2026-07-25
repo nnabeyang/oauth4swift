@@ -18,20 +18,21 @@ extension OAuth {
 	static public func processPushedAuthorizationResponse(
 		response: HTTPDataResponse
 	) throws -> PARResponse {
-		let parsed =
-			try response
-			.success(
-				code: 201,
-				decodeResult: PARResponse.self,
-				orError: OAuth.ErrorResponse.self
+		let status = response.response.status
+		if status == .ok || status == .created,
+			let result = try? JSONDecoder().decode(
+				PARResponse.self,
+				from: response.data
 			)
-
-		switch parsed {
-		case .result(let result):
+		{
 			return result
-		case .error(let errorResponse, let errorCode):
-			throw OAuth.Errors.oauthError(errorResponse, errorCode)
 		}
+
+		let errorResponse = try JSONDecoder().decode(
+			OAuth.ErrorResponse.self,
+			from: response.data
+		)
+		throw OAuth.Errors.oauthError(errorResponse, status)
 	}
 
 	static public func validateAuthResponse(
@@ -215,10 +216,7 @@ extension HTTPFetcher {
 	public func resourceDiscoveryRequest(
 		url: URL,
 	) async throws -> ProtectedResourceMetadata? {
-		//TODO: should properly prepend, not append
-		let url = url.appending(
-			path: "/.well-known/oauth-protected-resource"
-		)
+		let url = try protectedResourceMetadataURL(for: url)
 
 		let request = try BundledHTTPRequest(
 			method: .get,
@@ -229,6 +227,29 @@ extension HTTPFetcher {
 			.expectSuccess()
 			.decode()
 
+	}
+
+	private func protectedResourceMetadataURL(for resource: URL) throws -> URL {
+		var components = try URLComponents(
+			url: resource,
+			resolvingAgainstBaseURL: false
+		).tryUnwrap(OAuth.Errors.invalidRequest)
+
+		let resourcePath = components.percentEncodedPath
+		let pathSuffix: String
+		switch resourcePath {
+		case "", "/":
+			pathSuffix = ""
+		case let path where path.hasPrefix("/"):
+			pathSuffix = path
+		default:
+			pathSuffix = "/\(resourcePath)"
+		}
+
+		components.percentEncodedPath =
+			"/.well-known/oauth-protected-resource" + pathSuffix
+
+		return try components.url.tryUnwrap(OAuth.Errors.invalidRequest)
 	}
 
 	public func authServerDiscovery(endpoint: URL) async throws -> AuthServerMetadata? {

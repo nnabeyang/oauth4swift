@@ -15,6 +15,10 @@ let package = Package(
 	],
 	dependencies: [
 		.package(
+			url: "https://github.com/pointfreeco/swift-clocks.git",
+			from: "1.1.0"
+		),
+		.package(
 			url: "https://github.com/germ-network/GermConvenience.git",
 			from: "0.2.1"
 		),
@@ -40,7 +44,10 @@ let package = Package(
 		),
 		.testTarget(
 			name: "OAuth4SwiftTests",
-			dependencies: ["OAuth4Swift"]
+			dependencies: [
+				"OAuth4Swift",
+				.product(name: "Clocks", package: "swift-clocks"),
+			]
 		),
 	]
 )

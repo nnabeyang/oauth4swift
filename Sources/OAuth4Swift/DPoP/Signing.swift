@@ -54,23 +54,29 @@ extension OAuth.DPoP.Signing {
 		request: BundledHTTPRequest,
 		token: OAuth.AccessToken?,
 		authFetcher: HTTPFetcher,
-		endpointType: OAuth.DPoP.Endpoint
+		endpointType: OAuth.DPoP.Endpoint,
+		clock: any Clock<Duration> = ContinuousClock()
 	) async throws -> HTTPDataResponse {
-		let firstResponse = try await authenticated(
-			request: request,
-			token: token,
-			fetcher: authFetcher
-		)
+		let maximumRetryCount = 2
+		let baseRetryDelay: Duration = .milliseconds(100)
+		var retryCount = 0
 
-		//retry if nonceError
-		if endpointType.isDPoPNonceError(bundledResponse: firstResponse) {
-			return try await authenticated(
+		while true {
+			let response = try await authenticated(
 				request: request,
 				token: token,
 				fetcher: authFetcher
 			)
-		} else {
-			return firstResponse
+
+			guard
+				endpointType.isDPoPNonceError(bundledResponse: response),
+				retryCount < maximumRetryCount
+			else {
+				return response
+			}
+
+			retryCount += 1
+			try await clock.sleep(for: baseRetryDelay * retryCount)
 		}
 	}
 
@@ -87,7 +93,7 @@ extension OAuth.DPoP.Signing {
 
 		let response = try await fetcher.data(for: proofRequest)
 
-		try cacheNonce(
+		try? cacheNonce(
 			response: response,
 			requestUrl: proofRequest.request.url.tryUnwrap
 		)
